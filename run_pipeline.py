@@ -226,24 +226,49 @@ def load_master_posted_history(page_id, page_token, history_path=None, local_fil
 
     if page_id and page_token and not str(page_id).startswith('YOUR_'):
         try:
-            url = f"https://graph.facebook.com/v20.0/{page_id}/videos?fields=id,title,description,created_time&limit=200&access_token={page_token}"
-            fb_data = requests.get(url, timeout=15).json().get('data', [])
+            fb_data = []
+            next_url = f"https://graph.facebook.com/v20.0/{page_id}/videos?fields=id,title,description,created_time&limit=100&access_token={page_token}"
+            for _ in range(10):
+                if not next_url:
+                    break
+                r_fb = requests.get(next_url, timeout=15)
+                if r_fb.status_code != 200:
+                    break
+                payload = r_fb.json()
+                batch = payload.get('data', [])
+                if not batch:
+                    break
+                fb_data.extend(batch)
+                next_url = (payload.get('paging') or {}).get('next')
             for v in fb_data:
                 _add_title_variants(v.get('title', ''))
                 desc = v.get('description', '') or ''
-                m_src = re.search(r'(?:youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_-]{11})', desc)
-                if m_src:
-                    posted_keys.add(m_src.group(1).lower())
-            # Also scan scheduled posts so a queued future scheduled upload NEVER repeats
-            sch_url = f"https://graph.facebook.com/v20.0/{page_id}/scheduled_posts?fields=id,message,scheduled_publish_time,attachments{{title}}&limit=100&access_token={page_token}"
-            sch_resp = requests.get(sch_url, timeout=15)
-            sch_data = sch_resp.json().get('data', []) if (sch_resp.text or '').strip().startswith('{') else []
+                for ytid in re.findall(r'(?:youtube\.com/watch\?v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})', desc):
+                    posted_keys.add(ytid.lower())
+            # Also scan ALL scheduled posts via pagination so queued future uploads NEVER repeat
+            sch_data = []
+            sch_next = f"https://graph.facebook.com/v20.0/{page_id}/scheduled_posts?fields=id,message,scheduled_publish_time,attachments{{title}}&limit=100&access_token={page_token}"
+            for _ in range(5):
+                if not sch_next:
+                    break
+                sch_resp = requests.get(sch_next, timeout=15)
+                if sch_resp.status_code != 200 or not (sch_resp.text or '').strip().startswith('{'):
+                    break
+                sch_payload = sch_resp.json()
+                sch_batch = sch_payload.get('data', [])
+                if not sch_batch:
+                    break
+                sch_data.extend(sch_batch)
+                sch_next = (sch_payload.get('paging') or {}).get('next')
             for sv in sch_data:
-                msg = (sv.get('message') or '').splitlines()[0] if sv.get('message') else ''
+                full_msg = sv.get('message') or ''
+                msg = full_msg.splitlines()[0] if full_msg else ''
                 _add_title_variants(msg)
+                for ytid in re.findall(r'(?:youtube\.com/watch\?v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})', full_msg):
+                    posted_keys.add(ytid.lower())
                 for att in (sv.get('attachments', {}) or {}).get('data', []) or []:
                     _add_title_variants(att.get('title', ''))
-            print(f'✓ Synced {len(fb_data)} live + {len(sch_data)} scheduled Facebook Page posts.')
+            print(f'✓ Synced {len(fb_data)} live + {len(sch_data)} scheduled Facebook Page posts (full pagination).')
         except Exception as e:
             print(f'⚠️ Facebook Graph API note: {e}')
 
